@@ -1,468 +1,769 @@
+import { resolve, catalogue, normalize } from "./object-search.js";
+import { start, stop, send, snapshot } from "./finder.js";
+import { loadNotes, saveNote, removeNote, store, read } from "./memory.js";
 const $ = (s) => document.querySelector(s),
   all = (s) => [...document.querySelectorAll(s)];
-const supported =
-  "backpack,handbag,bottle,phone,cup,chair,laptop,mouse,book,clock,remote,scissors,teddy bear,hair dryer,toothbrush,vase,umbrella,suitcase,sports ball,fork,knife,spoon,bowl,banana,apple,sofa,bed,tv,keyboard,microwave,fridge".split(
-    ",",
-  );
-const aliases = {
-  bag: "backpack",
-  rucksack: "backpack",
-  "water bottle": "bottle",
-  "cell phone": "phone",
-  "mobile phone": "phone",
-  iphone: "phone",
-  mobile: "phone",
-  smartphone: "phone",
-  television: "tv",
-  "remote control": "remote",
-  couch: "sofa",
-  refrigerator: "fridge",
-  ball: "sports ball",
-  purse: "handbag",
+const dom = {
+  focus:
+    "M9 3H4v5M15 3h5v5M9 21H4v-5M15 21h5v-5M8 12a4 4 0 1 0 8 0a4 4 0 1 0 -8 0",
+  folder: "M3 6q0-2 2-2h5l3 3h8v13H3ZM4 10h16",
+  tune: "M3 7h5m5 0h8M8 7a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M3 17h10m5 0h3M13 17a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0",
+  sound: "M4 9h4l5-5v16l-5-5H4ZM16 9q3 3 0 6m3-9q5 6 0 12",
+  mute: "M4 9h4l5-5v16l-5-5H4ZM17 10l5 5m0-5-5 5",
+  search: "M3 10a7 7 0 1 0 14 0a7 7 0 1 0-14 0M15 15l6 6",
+  arrow: "M3 12h18m-7-7 7 7-7 7",
+  plus: "M4 12h16M12 4v16",
+  close: "M5 5l14 14M19 5 5 19",
+  lock: "M5 10h14v11H5ZM8 10V7a4 4 0 1 1 8 0v3m-4 4v3",
+  help: "M2 12a10 10 0 1 0 20 0a10 10 0 1 0-20 0M9 9a3 3 0 1 1 4 3l-1 2m0 3v.1",
+  bottle: "M10 3h4v5l2 3v9H8v-9l2-3ZM10 6h4M8 13h8",
+  phone: "M6 3h12v18H6ZM10 18h4",
+  backpack: "M5 21V10a7 7 0 0 1 14 0v11ZM8 21v-7h8v7M9 10h6",
+  chair: "M5 3h14v10H5ZM4 13h16v4H4ZM6 17v4m12-4v4",
 };
-const esc = (v) =>
-  String(v)
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
-const video = $("video"),
-  box = $("#box"),
-  engine = new ObjectSearchEngine(),
+const icon = (n) =>
+  '<svg viewBox="0 0 24 24" aria-hidden="true" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="' +
+  dom[n] +
+  '"/></svg>';
+all("[data-icon]").forEach((el) => (el.innerHTML = icon(el.dataset.icon)));
+$("#iris").innerHTML = Array.from({ length: 104 }, (_, i) => {
+  const theta = (i * 2 * Math.PI) / 104;
+  return (
+    '<g transform="rotate(' +
+    (360 * i) / 104 +
+    ')"><path style="--d:-' +
+    i * 0.082 +
+    's" d="M0 -112V-' +
+    (140 + 13 * Math.cos(theta * 6) + 9 * Math.sin(theta * 3)) +
+    '"/></g>'
+  );
+}).join("");
+const prefs = {
+  lang: "en-IN",
+  rate: "1",
+  brief: false,
+  voice: true,
+  haptic: true,
+  contrast: false,
+  large: false,
+  still: false,
+  remember: false,
+  timing: false,
+  mode: "auto",
+  ...read("prefs", {}),
+};
+const hi = () => prefs.lang === "hi-IN";
+const native = !!window.MantisNative,
   dialog = $("dialog");
-let stream,
-  recognizer,
+if (native && prefs.mode === "gpu") prefs.mode = "auto";
+if (native) $("#mode option[value=gpu]").remove();
+const fields = [
+  "lang",
+  "rate",
+  "brief",
+  "voice",
+  "haptic",
+  "contrast",
+  "large",
+  "still",
+  "remember",
+  "timing",
+  "mode",
+];
+const safe = (x) =>
+  String(x ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+let notes = [],
+  seen = read("history", []),
   listening = false,
-  target = "",
-  detected = null,
+  voiceId = 0,
+  recognizer,
+  timer,
+  search = null,
   paused = false,
-  generation = 0,
-  watchdog;
-function read(key, defaultValue) {
-  try {
-    return JSON.parse(localStorage.getItem("mantis-" + key)) ?? defaultValue;
-  } catch {
-    return defaultValue;
-  }
-}
-let notes = read("notes", []),
-  prefs = read("prefs", {
-    voice: read("voice-enabled", true),
-    rate: "1",
-    detail: "full",
-    haptic: true,
-    contrast: false,
-  });
-function sync() {
-  for (const key of Object.keys(prefs)) {
-    const control = document.getElementById(key);
-    if (!control) continue;
-    if (control.type === "checkbox") control.checked = prefs[key];
-    else control.value = prefs[key];
-  }
-  window.MantisVoiceEnabled = prefs.voice;
-  window.MantisHaptics = prefs.haptic;
-  window.MantisConcise = prefs.detail === "short";
-  $("#sound").textContent = prefs.voice ? "Voice on" : "Voice off";
-  $("#sound").setAttribute("aria-pressed", String(prefs.voice));
-  document.body.classList.toggle("contrast", prefs.contrast);
-  if (!prefs.voice) quiet();
-  try {
-    localStorage.setItem("mantis-prefs", JSON.stringify(prefs));
-  } catch {}
-}
-function quiet() {
+  lastCue = "",
+  lastFound = null,
+  lastSpoken = 0,
+  previous = "",
+  voiceTimer,
+  remembered = false,
+  ready = false;
+let lastSeenSaved = true;
+const heading = (item) => (hi() ? item.hi : item.name);
+function silence() {
+  clearTimeout(voiceTimer);
   window.speechSynthesis?.cancel();
-  window.MantisTTS?.stop?.();
+  send("stop");
 }
 function speak(text) {
-  if (!prefs.voice) return;
-  if (window.MantisTTS) {
-    window.MantisTTS.speak(text);
-    return;
-  }
-  if (!window.speechSynthesis) return;
-  quiet();
-  const u = new SpeechSynthesisUtterance(text);
-  u.rate = Number(prefs.rate);
-  u.lang = "en-IN";
-  speechSynthesis.speak(u);
+  if (!prefs.voice || !text || listening) return;
+  silence();
+  if (native)
+    send("speak", { text, rate: Number(prefs.rate), lang: prefs.lang });
+  else if (window.speechSynthesis) {
+    const line = new SpeechSynthesisUtterance(text);
+    line.lang = prefs.lang;
+    line.rate = Number(prefs.rate);
+    const voices = speechSynthesis.getVoices();
+    line.voice =
+      voices.find((v) => v.lang === prefs.lang) ||
+      voices.find((v) => v.lang.slice(0, 2) === prefs.lang.slice(0, 2)) ||
+      null;
+    line.onerror = (e) => {
+      if (!["interrupted", "canceled"].includes(e.error))
+        window.mantisSpeechUnavailable();
+    };
+    speechSynthesis.speak(line);
+  } else window.mantisSpeechUnavailable();
 }
-if (!window.MantisTTS) engine._speak = speak;
+window.mantisSpeechUnavailable = () => {
+  const msg = "Speech unavailable. Check your installed voice and language.";
+  $("#sampleStatus").textContent = msg;
+  if (search) $("#info").textContent = msg;
+  else $("#message").textContent = msg;
+};
+const pulses = {
+  left: [70],
+  right: [65, 70, 65],
+  up: [45, 65, 45, 65, 45],
+  down: [110, 65, 45],
+  center: [190],
+  lost: [190, 130, 190],
+};
+function buzz(dir) {
+  if (!prefs.haptic) return;
+  if (native) send("pulse", { dir });
+  else navigator.vibrate?.(pulses[dir]);
+}
+function chip(o, withIcon = false) {
+  return (
+    '<button type="button" data-item="' +
+    o.id +
+    '">' +
+    (withIcon ? '<i data-icon="' + o.name + '">' + icon(o.name) + "</i>" : "") +
+    heading(o) +
+    "</button>"
+  );
+}
+function sync() {
+  for (const id of fields) {
+    const el = $("#" + id);
+    if (el.type === "checkbox") el.checked = prefs[id];
+    else el.value = prefs[id];
+  }
+  for (const name of ["large", "still", "contrast"])
+    document[name === "large" ? "documentElement" : "body"].classList.toggle(
+      name,
+      !!prefs[name],
+    );
+  $("#sound").innerHTML =
+    '<i data-icon="sound">' +
+    icon(prefs.voice ? "sound" : "mute") +
+    "</i> Voice " +
+    (prefs.voice ? "on" : "off");
+  $("#sound").setAttribute("aria-pressed", String(prefs.voice));
+  $("#example").textContent = hi()
+    ? "“मेरी बोतल ढूँढो” बोलें या वस्तु का नाम लिखें।"
+    : "Say “Find my bottle” or type an object below.";
+  $("#example").lang = prefs.lang;
+  $("#quick").innerHTML = catalogue
+    .slice(0, 4)
+    .map((o) => chip(o, true))
+    .join("");
+  $("#supported").innerHTML = catalogue
+    .map((o) => '<option value="' + heading(o) + '"></option>')
+    .join("");
+  $("#repeat").hidden = !prefs.voice;
+  if (!prefs.voice) silence();
+  store("prefs", prefs);
+}
+for (const id of fields)
+  $("#" + id).onchange = (e) => {
+    const el = e.target;
+    prefs[id] = el.type === "checkbox" ? el.checked : el.value;
+    sync();
+  };
 $("#sound").onclick = () => {
   prefs.voice = !prefs.voice;
   sync();
-  speak("Voice on");
+  if (prefs.voice) speak(hi() ? "आवाज़ चालू" : "Voice on");
 };
-all(".setting input,.setting select").forEach(
-  (el) =>
-    (el.onchange = () => {
-      prefs[el.id] = el.type === "checkbox" ? el.checked : el.value;
-      sync();
-    }),
-);
 $("#sample").onclick = () => {
-  speak("Your bottle is on the left of the camera view.");
-  const vibrated = prefs.haptic && navigator.vibrate?.([80, 80, 100]);
-  $("#sampleStatus").textContent = [
-    prefs.voice
-      ? window.speechSynthesis || window.MantisTTS
-        ? "Voice enabled"
-        : "Speech unavailable"
-      : "Voice off",
-    prefs.haptic
-      ? vibrated
-        ? "Pulse requested"
+  $("#sampleStatus").textContent =
+    (prefs.voice ? "Speech requested" : "Voice off") +
+    " · " +
+    (prefs.haptic
+      ? native || navigator.vibrate
+        ? "Left pulse requested"
         : "Vibration unavailable"
-      : "Vibration off",
-  ].join(" · ");
-};
-sync();
-$("#iris").innerHTML = Array.from(
-  { length: 96 },
-  (_, i) =>
-    `<path d="M0 -104L0 -${142 + 19 * Math.sin((i * Math.PI) / 12) + 6 * Math.cos((i * Math.PI) / 4)}" transform="rotate(${i * 3.75})" stroke="currentColor" stroke-width="3.3" stroke-linecap="round"/>`,
-).join("");
-const chips = (items) =>
-  items
-    .map((x) => `<button type="button" data-item="${x}">${x}</button>`)
-    .join("");
-$("#supported").innerHTML = supported
-  .map((x) => `<option value="${x}"></option>`)
-  .join("");
-$("#chips").innerHTML = chips(supported.slice(0, 4));
-$("#catalogue").onclick = () => {
-  endVoice();
-  $("#modal").innerHTML =
-    '<h2>Choose an object</h2><div class="options">' +
-    chips(supported) +
-    "</div>";
-  dialog.showModal();
-};
-$("#close").onclick = () => dialog.close();
-document.addEventListener("click", (e) => {
-  const item = e.target.closest("[data-item]");
-  if (item) {
-    dialog.close();
-    start(item.dataset.item);
-  }
-});
-function resolve(text) {
-  const norm = text
-    .toLowerCase()
-    .replace(/[^a-z0-9 ]/g, " ")
-    .replace(/ +/g, " ")
-    .trim();
-  const found = [...supported, ...Object.keys(aliases)]
-    .sort((a, b) => b.length - a.length)
-    .find((n) => (" " + norm + " ").includes(" " + n + " "));
-  return aliases[found] || found;
-}
-function note(index = -1, item = target) {
-  const old = notes[index];
-  $("#modal").innerHTML =
-    `<h2>Location note</h2><form id="note"><label>Object<input required maxlength="60" name="thing" value="${esc(old?.thing || item)}"></label><label>Where did you put it?<input required maxlength="180" name="place" placeholder="Desk, top drawer" value="${esc(old?.place || "")}"></label><button>Save note</button><output></output></form>`;
-  dialog.showModal();
-  $("#note").onsubmit = (e) => {
-    e.preventDefault();
-    const row = Object.fromEntries(new FormData(e.target));
-    if (!row.thing.trim() || !row.place.trim()) return;
-    const next = notes.slice();
-    row.date = new Date().toLocaleDateString();
-    if (index < 0) next.unshift(row);
-    else next[index] = row;
-    if (saveNotes(next)) {
-      dialog.close();
-      if (!$("#scan").hidden) {
-        location.hash = "space";
-        route();
-      }
-    } else $("#note output").textContent = "Storage unavailable.";
-  };
-}
-function saveNotes(next) {
-  try {
-    localStorage.setItem("mantis-notes", JSON.stringify(next));
-    notes = next;
-    drawNotes();
-    return true;
-  } catch {
-    return false;
-  }
-}
-function drawNotes() {
-  $("#notes").innerHTML =
-    notes
-      .map(
-        (n, i) =>
-          `<article><small>${esc(n.date)}</small><h2>${esc(n.thing)}</h2><p>${esc(n.place)}</p>${resolve(n.thing) ? `<button data-item="${resolve(n.thing)}">Find ↗</button>` : ""}<button class="secondary" data-edit="${i}">Edit</button><button class="link" data-remove="${i}">Delete</button></article>`,
-      )
-      .join("") || "<p>No saved locations yet.</p>";
-  all("[data-edit]").forEach((b) => (b.onclick = () => note(+b.dataset.edit)));
-  all("[data-remove]").forEach(
-    (b) =>
-      (b.onclick = () => {
-        if (confirm("Delete this location note?"))
-          saveNotes(notes.filter((n, i) => i !== +b.dataset.remove));
-      }),
+      : "Vibration off");
+  buzz("left");
+  speak(
+    hi() ? "बोतल बाईं तरफ़ है।" : "Bottle on the left. Pan the camera left.",
   );
-}
-$("#add").onclick = () => note(-1, "");
-$("#save").onclick = () => note();
-function message(txt) {
-  $("#message").textContent = txt;
-  speak(txt);
+};
+function message(text) {
+  $("#message").textContent = text;
+  speak(text);
 }
 function endVoice() {
+  clearTimeout(timer);
   const r = recognizer;
   recognizer = null;
   if (listening) {
     listening = false;
     r?.abort();
-    window.MantisVoice?.stop?.();
+    send("cancel");
   }
   document.body.classList.remove("listening");
   $("#hint").textContent = "Tap to speak";
   $("#mic").setAttribute("aria-label", "Start voice input");
 }
-function hear(text, final) {
-  if (!listening) return;
+window.mantisResult = (id, text, error) => {
+  if (!listening || id !== voiceId) return;
+  endVoice();
+  if (error || !text)
+    return message(
+      error || "I didn’t catch that. Try again or type an object.",
+    );
   $("#name").value = text;
-  if (final) {
-    endVoice();
-    start(text);
-  }
-}
-window.__mantisVoiceResult = hear;
+  submit(text);
+};
 $("#mic").onclick = () => {
-  if (listening) {
-    endVoice();
-    return;
-  }
-  quiet();
-  const Voice = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (listening) return endVoice();
+  silence();
   $("#message").textContent = "";
+  const id = ++voiceId;
   listening = true;
   document.body.classList.add("listening");
-  $("#hint").textContent = "Listening · tap to cancel";
-  $("#mic").setAttribute("aria-label", "Stop listening");
+  $("#hint").textContent = "Listening · tap to stop";
+  $("#mic").setAttribute("aria-label", "Cancel voice input");
+  const finish = (text = "", err = "") => window.mantisResult(id, text, err);
+  timer = setTimeout(
+    () => finish("", "No speech heard. Tap to retry or type."),
+    18000,
+  );
+  if (native) return send("listen", { id, lang: prefs.lang });
+  const Voice = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!Voice) {
+    finish(
+      "",
+      "Voice input isn’t available in this browser. Type an object instead.",
+    );
+    $("#name").focus();
+    return;
+  }
   try {
-    if (!Voice && window.MantisVoice) {
-      window.MantisVoice.start();
-      return;
-    }
     const r = new Voice();
     recognizer = r;
-    r.lang = "en-IN";
+    r.lang = prefs.lang;
     r.interimResults = true;
+    r.maxAlternatives = 3;
     r.onresult = (e) => {
-      if (recognizer === r)
-        hear(e.results[0][0].transcript, e.results[0].isFinal);
+      const list = e.results[e.resultIndex];
+      if (!listening || id !== voiceId) return;
+      const text =
+        Array.from(list).find((x) => resolve(x.transcript))?.transcript ||
+        list[0].transcript;
+      $("#name").value = text;
+      if (list.isFinal) finish(text);
     };
-    r.onend = () => {
-      if (recognizer === r) endVoice();
-    };
-    r.onerror = () => {
-      if (recognizer === r) {
-        endVoice();
-        message("Voice input unavailable. Type an object instead.");
-      }
-    };
+    r.onerror = (e) =>
+      finish(
+        "",
+        e.error === "not-allowed"
+          ? "Microphone access denied. Type an object or allow access."
+          : "Voice input unavailable. Try again or type.",
+      );
+    r.onend = () => finish();
     r.start();
   } catch {
-    endVoice();
-    message("Voice input unavailable. Type an object instead.");
-    $("#name").focus();
+    finish("", "Voice unavailable. Type an object instead.");
   }
 };
+function submit(text) {
+  endVoice();
+  const item = resolve(text);
+  if (!item)
+    return message(
+      "Choose a supported object, such as a bottle, a phone or a chair.",
+    );
+  if (
+    /\b(where (did|is|was)|last seen|last put|remember)\b/i.test(text) ||
+    text.includes("कहाँ")
+  ) {
+    const note = notes.find((n) => resolve(n.thing)?.id === item.id);
+    if (note) {
+      message(heading(item) + " — " + note.place);
+      return;
+    }
+  }
+  begin(item);
+}
 $("#query").onsubmit = (e) => {
   e.preventDefault();
-  start($("#name").value);
+  submit($("#name").value);
 };
-function cleanup() {
-  clearTimeout(watchdog);
-  generation++;
-  endVoice();
-  quiet();
-  engine.stopSearch();
-  stream?.getTracks().forEach((t) => t.stop());
-  stream = null;
-  video.srcObject = null;
-  box.hidden = true;
-  detected = null;
-  paused = false;
-  $("#save").hidden = true;
-}
-function route() {
-  cleanup();
+document.addEventListener("click", (e) => {
+  const el = e.target.closest("[data-item]");
+  if (!el) return;
   dialog.close();
-  const page = ["space", "settings"].includes(location.hash.slice(1))
-    ? location.hash.slice(1)
-    : "find";
-  all("main>section").forEach((el) => (el.hidden = el.id !== page));
+  begin(catalogue.find((o) => o.id === Number(el.dataset.item)));
+});
+function modal(title, body) {
+  endVoice();
+  silence();
+  $("#modal").innerHTML = '<h2 id="dialogTitle">' + title + "</h2>" + body;
+  dialog.showModal();
+}
+$("#close").onclick = () => dialog.close();
+dialog.onclose = () => {
+  $("#modal").replaceChildren();
+};
+$("#catalogue").onclick = () => {
+  modal(
+    "Supported objects",
+    '<label>Filter objects<input id="filter" type="search" placeholder="Search the list"></label><div id="options" class="chips"></div>',
+  );
+  const input = $("#filter");
+  (input.oninput = () => {
+    $("#options").innerHTML =
+      catalogue
+        .filter((o) =>
+          o.words.some((w) => normalize(w).includes(normalize(input.value))),
+        )
+        .map((o) => chip(o))
+        .join("") || "No matches.";
+  })();
+  input.focus();
+};
+function guide() {
+  modal(
+    "How to use Mantis",
+    '<ol><li>Stay in a safe spot. Say “Find my phone”, type an object, or choose a shortcut.</li><li>Allow the camera. Slowly pan until you hear a cue. Directions refer to the camera view. A single short pulse means left, two mean right, and a long pulse means centred.</li><li>Save a location note after a match. You decide whether to keep a reference photo. Ask “Where is my phone?” to hear a saved note.</li></ol><p>Detection can be wrong. Mantis cannot judge distance, see all obstacles or guide walking.</p><button id="got">Got it</button>',
+  );
+  $("#got").onclick = () => dialog.close();
+}
+$("#help").onclick = $("#guide").onclick = guide;
+function showPage(id) {
+  all("main>section").forEach((el) => (el.hidden = el.id !== id));
   all("nav a").forEach((a) => {
-    if (a.hash === "#" + page) a.setAttribute("aria-current", "page");
+    if (a.hash === "#" + id) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   });
-  document.body.classList.remove("scanning");
-  if (page === "space") drawNotes();
+  document.body.classList.toggle("scanning", id === "scan");
   scrollTo(0, 0);
 }
-function feedback(title, detail = "") {
+function route() {
+  endVoice();
+  silence();
+  stop();
+  dialog.close();
+  search = null;
+  paused = false;
+  $("#message").textContent = "";
+  const id = ["space", "settings"].includes(location.hash.slice(1))
+    ? location.hash.slice(1)
+    : "find";
+  showPage(id);
+  if (id === "space") renderNotes();
+  if (ready) $("#" + id + " h1").focus({ preventScroll: true });
+  ready = true;
+}
+function feedback(title, detail) {
   if ($("#direction").textContent !== title)
     $("#direction").textContent = title;
-  $("#info").textContent = detail;
+  if ($("#info").textContent !== detail) $("#info").textContent = detail;
 }
-function failed(reason) {
-  route();
-  if (location.hash && location.hash !== "#find") location.hash = "find";
-  message(reason);
-  $("#name").focus();
-}
-async function start(raw) {
-  const item = resolve(raw);
-  endVoice();
-  if (!item) {
-    message("Choose a supported object, such as a chair or a phone.");
-    return;
-  }
-  cleanup();
-  const id = generation;
-  target = item;
-  $("#name").value = item;
-  $("#message").textContent = "";
-  $("#target").textContent = item;
-  $("#pause").disabled = true;
-  $("#pause").textContent = "Pause";
-  document.body.classList.add("scanning");
-  all("main>section").forEach((el) => (el.hidden = el.id !== "scan"));
-  $("#stop").focus();
-  feedback(
-    "Camera permission",
-    "Allow camera access to find your " + item + ".",
-  );
-  try {
-    const feed = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 } },
-      audio: false,
-    });
-    if (id !== generation) {
-      feed.getTracks().forEach((t) => t.stop());
-      return;
-    }
-    stream = feed;
-    video.srcObject = feed;
-    await video.play();
-    if (id !== generation) return;
-    $("#pause").disabled = false;
-    await engine.startSearch(video, item);
-    if (id === generation && !engine.workerReady)
-      watchdog = setTimeout(() => {
-        if (!engine.workerReady) {
-          engine.dispose();
-          failed("Vision did not load. Please retry.");
-        }
-      }, 30000);
-  } catch {
-    if (id === generation)
-      failed(
-        "Camera unavailable. Check camera permission and open Mantis on localhost or HTTPS.",
-      );
-  }
-}
-function place() {
-  if (!detected || !video.videoWidth) return;
-  const r = Math.min(
-      video.clientWidth / video.videoWidth,
-      video.clientHeight / video.videoHeight,
-    ),
-    w = r * video.videoWidth,
-    h = r * video.videoHeight;
-  Object.assign(box.style, {
-    left: (video.clientWidth - w) / 2 + w * detected.x + "px",
-    top: (video.clientHeight - h) / 2 + h * detected.y + "px",
-    width: w * Math.min(detected.width, 1 - detected.x) + "px",
-    height: h * Math.min(detected.height, 1 - detected.y) + "px",
-  });
-}
-new ResizeObserver(place).observe(video);
-engine.onModelLoading((event) => {
-  if (!stream || paused) return;
-  if (event.status === "error") {
-    failed("Vision unavailable. Check the local model files and retry.");
-    return;
-  }
-  if (event.status === "ready") {
-    clearTimeout(watchdog);
-    feedback("Searching", "Keep the camera steady.");
-  } else feedback("Loading vision", "Preparing the object detector.");
-});
-engine.onStateChange((d) => {
-  if (!stream || paused) return;
-  if (d.state === "vision-error") {
-    box.hidden = true;
-    if (d.inferenceFailures >= 3)
-      failed("Vision unavailable. Try another browser.");
-    else feedback("Retrying vision");
-    return;
-  }
-  if (["found", "guidance", "reached"].includes(d.state)) {
-    detected = d.box;
-    place();
-    box.hidden = !detected;
-    $("#save").hidden = false;
-    if (d.state === "reached") {
-      feedback("Fills the frame", "Distance is unknown.");
-      video.pause();
-      paused = true;
-      $("#pause").textContent = "Rescan";
-      return;
-    }
-    feedback(
-      { left: "← Left", right: "Right →", center: "Centred" }[d.direction] ||
-        "Detected",
-      target + " · " + Math.round(d.confidence * 100) + "% model confidence",
-    );
-  } else {
-    detected = null;
-    box.hidden = true;
-    feedback(
-      d.state === "lost" ? "Out of view" : "Searching",
-      "Pan the camera slowly.",
-    );
-  }
-});
-$("#pause").onclick = async () => {
-  if (!paused) {
-    paused = true;
-    engine.stopSearch();
-    quiet();
-    video.pause();
-    box.hidden = true;
-    feedback("Paused");
-    $("#pause").textContent = "Resume";
-  } else {
-    try {
-      await video.play();
-      if (!stream) return;
-      paused = false;
-      $("#pause").textContent = "Pause";
-      await engine.startSearch(video, target);
-    } catch {
-      failed("Camera unavailable.");
-    }
-  }
+const en = {
+  left: "Left",
+  right: "Right",
+  center: "Centred",
+  up: "Up",
+  down: "Down",
+  lost: "Out of view",
 };
-$("#stop").onclick = route;
-addEventListener("hashchange", route);
-addEventListener("pagehide", cleanup);
-document.addEventListener("visibilitychange", () => {
-  if (document.hidden) {
-    endVoice();
-    if (!$("#scan").hidden) route();
+const hindi = {
+  left: "बाईं तरफ़",
+  right: "दाईं तरफ़",
+  center: "बीच में",
+  up: "ऊपर",
+  down: "नीचे",
+  lost: "दिखाई नहीं दे रहा",
+};
+const arrows = {
+  left: "← ",
+  right: "→ ",
+  center: "◎ ",
+  up: "↑ ",
+  down: "↓ ",
+  lost: "",
+};
+function cue(dir, first) {
+  const word = (hi() ? hindi : en)[dir];
+  const item = heading(search);
+  if (prefs.brief && !first) return word;
+  if (dir === "lost")
+    return hi()
+      ? item + " अब दिखाई नहीं दे रहा।"
+      : item + " is out of view. Pan slowly.";
+  return hi()
+    ? item + " " + word + " है।"
+    : item +
+        " " +
+        {
+          left: "on the left",
+          right: "on the right",
+          up: "higher in the frame",
+          down: "lower in the frame",
+          center: "centred",
+        }[dir] +
+        ".";
+}
+function changed(event) {
+  if (!search || paused) return;
+  const { state, direction, first, ms, backend } = event;
+  if (state === "error") {
+    route();
+    message(event.message);
+    return;
   }
+  $("#pause").disabled = state === "permission";
+  if (ms != null && prefs.timing) {
+    $("#perf").hidden = false;
+    $("#perf").textContent = backend + " · " + ms + " ms / frame";
+  }
+  if (state === "found") {
+    const label = (hi() ? hindi : en)[direction];
+    feedback(
+      arrows[direction] + label,
+      heading(search) +
+        " · " +
+        Math.round(event.box.score * 100) +
+        "% model confidence",
+    );
+    lastFound = Date.now();
+    $("#save").hidden = false;
+    lastCue = cue(direction, first);
+    if (first || previous !== direction) {
+      clearTimeout(voiceTimer);
+      const announce = () => {
+        if (search && !paused && previous === direction) {
+          speak(lastCue);
+          buzz(direction);
+          lastSpoken = Date.now();
+        }
+      };
+      previous = direction;
+      if (first || Date.now() - lastSpoken > 1150) announce();
+      else voiceTimer = setTimeout(announce, 1150 - (Date.now() - lastSpoken));
+    }
+    if (prefs.remember && !remembered) {
+      remembered = true;
+      seen = [
+        { name: search.name, at: lastFound },
+        ...seen.filter((x) => x.name !== search.name),
+      ].slice(0, 24);
+      lastSeenSaved = store("history", seen);
+    }
+    return;
+  }
+  if (state === "uncertain") {
+    clearTimeout(voiceTimer);
+    previous = null;
+    $("#save").hidden = true;
+    return;
+  }
+  $("#save").hidden = true;
+  const copy = {
+    permission: ["Camera access", "Allow the camera to start finding objects."],
+    loading: [
+      "Preparing vision",
+      native
+        ? "Starting the on-device detector."
+        : "The first model download can take a moment.",
+    ],
+    searching: ["Searching", "Pan the camera slowly."],
+    checking: ["Checking", "Keep the camera steady."],
+    lost: [(hi() ? hindi : en).lost, "Pan the camera slowly."],
+  }[state];
+  if (copy) feedback(...copy);
+  if (state === "lost" || state === "checking") {
+    previous = "";
+    clearTimeout(voiceTimer);
+    if (state === "lost") {
+      buzz("lost");
+      speak(cue("lost"));
+    }
+  }
+  lastCue =
+    state === "lost"
+      ? cue("lost")
+      : hi()
+        ? "कैमरे को धीरे घुमाएँ।"
+        : "Searching. Pan the camera slowly.";
+}
+function begin(item) {
+  endVoice();
+  silence();
+  search = item;
+  paused = false;
+  previous = "";
+  remembered = false;
+  lastFound = null;
+  $("#name").value = heading(item);
+  $("#target").textContent = heading(item);
+  $("#pause").textContent = "Pause";
+  $("#perf").hidden = $("#save").hidden = true;
+  showPage("scan");
+  $("#stop").focus();
+  start(item, prefs.mode, changed);
+  lastCue = hi()
+    ? heading(item) + " खोज रहे हैं।"
+    : "Finding your " + item.name + ".";
+  speak(lastCue);
+}
+$("#pause").onclick = () => {
+  if (paused) return begin(search);
+  paused = true;
+  silence();
+  stop();
+  $("#pause").textContent = "Resume";
+  $("#save").hidden = true;
+  feedback("Paused", "Camera off");
+  lastCue = hi() ? "कैमरा बंद है।" : "Paused. Camera off.";
+  speak(lastCue);
+};
+$("#repeat").onclick = () => speak(lastCue);
+$("#stop").onclick = route;
+window.mantisBack = () => {
+  if (dialog.open) dialog.close();
+  else if (listening) endVoice();
+  else if (search) route();
+  else if ($("#find").hidden) location.replace("#find");
+  else return false;
+  return true;
+};
+window.mantisBackground = () => {
+  endVoice();
+  silence();
+  if (search) route();
+};
+addEventListener("pagehide", window.mantisBackground);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) window.mantisBackground();
 });
+addEventListener("hashchange", route);
 addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !dialog.open) route();
+  if (e.key === "Escape" && !dialog.open) window.mantisBack();
 });
+function photo(src) {
+  return /^data:image\/jpeg;base64,[a-z0-9+/=]+$/i.test(src || "")
+    ? '<img id="thumb" alt="Saved reference photo" src="' + src + '">'
+    : "";
+}
+function editNote(old = {}, image = "") {
+  const src = image || old.image;
+  modal(
+    old.id ? "Edit note" : "Remember a place",
+    '<form id="note"><label>Object<input required maxlength="60" name="thing" value="' +
+      safe(old.thing) +
+      '"></label><label>Where did you leave it?<input required maxlength="180" name="place" placeholder="Desk, top drawer" value="' +
+      safe(old.place) +
+      '"></label>' +
+      (src
+        ? photo(src) +
+          '<label class="check"><input type="checkbox" name="include" ' +
+          (old.image ? "checked" : "") +
+          ">Keep this reference photo</label>"
+        : "") +
+      "<button>Save note</button><output></output></form>",
+  );
+  const form = $("#note");
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const data = new FormData(form),
+      thing = data.get("thing").trim(),
+      place = data.get("place").trim();
+    if (!thing || !place) {
+      form.querySelector("output").textContent =
+        "Enter both the object and location.";
+      return;
+    }
+    form.querySelector("button").disabled = true;
+    try {
+      await saveNote({
+        id: old.id,
+        thing,
+        place,
+        image: data.has("include") ? src : "",
+      });
+      notes = await loadNotes();
+      dialog.close();
+      if (location.hash !== "#space") location.hash = "space";
+      else renderNotes();
+    } catch {
+      form.querySelector("output").textContent =
+        "Couldn’t save. Check local storage or remove the photo.";
+      form.querySelector("button").disabled = false;
+    }
+  };
+}
+function confirmRemoval(title, fn) {
+  modal(
+    title,
+    '<div class="chips"><button id="keep" class="outline">Cancel</button><button id="remove">Delete</button></div><output></output>',
+  );
+  $("#keep").onclick = () => dialog.close();
+  $("#remove").onclick = async () => {
+    try {
+      await fn();
+      renderNotes();
+      dialog.close();
+    } catch {
+      $("#modal output").textContent = "Could not update local storage.";
+    }
+  };
+  $("#keep").focus();
+}
+function renderNotes() {
+  $("#notes").innerHTML =
+    notes
+      .map((n, i) => {
+        const item = resolve(n.thing);
+        return (
+          "<article>" +
+          photo(n.image).replace('id="thumb"', "") +
+          "<h3>" +
+          safe(n.thing) +
+          "</h3><p>" +
+          safe(n.place) +
+          "</p><small>" +
+          safe(n.updated ? new Date(n.updated).toLocaleString() : n.date) +
+          '</small><div class="chips">' +
+          (item
+            ? '<button data-item="' + item.id + '">Scan again</button>'
+            : "") +
+          '<button class="outline" data-edit="' +
+          i +
+          '">Edit</button><button class="link" data-delete="' +
+          i +
+          '">Delete</button></div></article>'
+        );
+      })
+      .join("") ||
+    '<div class="empty">Add a note like “Headphones · top drawer”. You can also save a reference photo after a camera match.</div>';
+  all("[data-edit]").forEach(
+    (b) => (b.onclick = () => editNote(notes[b.dataset.edit])),
+  );
+  all("[data-delete]").forEach(
+    (b) =>
+      (b.onclick = () =>
+        confirmRemoval("Delete this note?", async () => {
+          await removeNote(notes[b.dataset.delete].id);
+          notes = await loadNotes();
+        })),
+  );
+  $("#history").innerHTML =
+    (lastSeenSaved
+      ? ""
+      : "<p>Storage unavailable. Recent sightings may disappear.</p>") +
+    seen
+      .map((n) => {
+        const item = resolve(n.name);
+        return (
+          '<div class="row"><div><strong>' +
+          safe(n.name) +
+          "</strong><time>" +
+          new Date(n.at).toLocaleString() +
+          "</time></div>" +
+          (item
+            ? '<button class="outline" data-item="' +
+              item.id +
+              '">Find</button>'
+            : "") +
+          "</div>"
+        );
+      })
+      .join("") +
+    (seen.length
+      ? ""
+      : "<p>" +
+        (prefs.remember
+          ? "No confirmed sightings yet."
+          : "History is off. Enable Save last seen in Settings.") +
+        "</p>");
+  $("#clear").hidden = !seen.length;
+}
+$("#clear").onclick = () =>
+  confirmRemoval("Clear saved sightings?", () => {
+    if (!store("history", [])) throw Error();
+    seen = [];
+    lastSeenSaved = true;
+  });
+$("#add").onclick = () => editNote();
+$("#save").onclick = async () => {
+  if (!search || !lastFound) return;
+  const target = search;
+  $("#save").disabled = true;
+  const image = await snapshot().catch(() => "");
+  $("#save").disabled = false;
+  if (target !== search || paused) return;
+  route();
+  editNote({ thing: target.name }, image);
+};
+$("#name").oninput = (e) => {
+  const item = resolve(e.target.value);
+  const n = item && notes.find((n) => resolve(n.thing)?.id === item.id);
+  $("#suggestion").textContent = n ? "Saved note · " + n.place : "";
+};
+if (!native && "serviceWorker" in navigator) {
+  const button = $("#offline");
+  button.hidden = false;
+  navigator.serviceWorker
+    .getRegistration()
+    .then((r) => {
+      if (r?.active) button.textContent = "Refresh offline copy";
+    })
+    .catch(() => {});
+  button.onclick = async () => {
+    button.disabled = true;
+    const status = $("#download");
+    status.textContent = "Saving the app and CPU model…";
+    try {
+      const reg = await navigator.serviceWorker.register("./sw.js");
+      await reg.update();
+      if (reg.installing)
+        await new Promise((ok, no) => {
+          const worker = reg.installing;
+          worker.onstatechange = () => {
+            if (worker.state === "redundant") no();
+            else if (["installed", "activated"].includes(worker.state)) ok();
+          };
+        });
+      await navigator.serviceWorker.ready;
+      status.textContent = reg.waiting
+        ? "Update saved. Close all Mantis tabs and reopen to apply it."
+        : "Saved for offline detection. Speech recognition may still need a network.";
+      button.textContent = "Refresh offline copy";
+    } catch {
+      status.textContent =
+        "Offline copy unavailable. Check storage and your connection.";
+    } finally {
+      button.disabled = false;
+    }
+  };
+}
+sync();
 route();
+loadNotes()
+  .then((items) => {
+    notes = items;
+    if (!$("#space").hidden) renderNotes();
+  })
+  .catch(() =>
+    message("Notes unavailable. Allow local storage to save locations."),
+  );

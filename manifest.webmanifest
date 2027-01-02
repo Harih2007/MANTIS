@@ -1,0 +1,17 @@
+{
+  "name": "Mantis · Object finder",
+  "short_name": "Mantis",
+  "id": "./",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#101412",
+  "theme_color": "#101412",
+  "icons": [
+    {
+      "src": "mantis.svg",
+      "type": "image/svg+xml",
+      "sizes": "any",
+      "purpose": "any maskable"
+    }
+  ]
+}

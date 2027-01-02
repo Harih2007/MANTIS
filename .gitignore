@@ -23,3 +23,15 @@ Thumbs.db
 *.mp4
 *.wav
 *.tgz
+
+# The web app and APK both need this tracked model.
+!/yolov8n-coco.onnx
+/dist/
+/android/.kotlin/
+/node_modules/
+*.jks
+*.p12
+*.keystore
+*.apk
+*.aab
+*.password

@@ -6,130 +6,205 @@
       name="viewport"
       content="width=device-width,initial-scale=1,viewport-fit=cover"
     />
-    <meta name="theme-color" content="#111513" />
-    <title>Mantis — Object finder</title>
+    <meta name="theme-color" content="#101412" />
+    <title>Mantis · Object finder</title>
+    <link rel="icon" href="mantis.svg" />
+    <link rel="manifest" href="manifest.webmanifest" />
     <link rel="stylesheet" href="styles.css" />
-    <script defer src="object-search.js"></script>
-    <script defer src="app.js"></script>
+    <script type="module" src="app.js"></script>
   </head>
   <body>
     <header>
-      <a href="#find" class="mark"
-        ><svg viewBox="0 0 56 34" aria-hidden="true">
-          <path fill="currentColor" d="M0 17Q28 -16 56 17Q28 50 0 17" />
-          <circle cx="28" cy="17" r="12" fill="#111513" />
-          <circle cx="32" cy="13" r="4" fill="#fff" /></svg
+      <a class="logo" href="#find" aria-label="Mantis home"
+        ><svg viewBox="0 0 60 40" aria-hidden="true">
+          <path fill="currentColor" d="M1 20Q30 -15 59 20Q30 55 1 20" />
+          <circle cx="30" cy="20" r="13" fill="#101412" />
+          <circle cx="35" cy="15" r="4" fill="white" /></svg
         >mantis</a
       >
-      <button id="sound" aria-pressed="true">Voice on</button>
+      <nav aria-label="Primary">
+        <a href="#find"><i data-icon="focus"></i>Find</a
+        ><a href="#space"><i data-icon="folder"></i>My space</a
+        ><a href="#settings"><i data-icon="tune"></i>Settings</a>
+      </nav>
+      <button id="sound" class="outline"></button>
     </header>
-    <nav aria-label="Main">
-      <a href="#find">Find</a><a href="#space">My space</a
-      ><a href="#settings">Settings</a>
-    </nav>
     <main>
       <section id="find">
-        <div class="prompt">
-          <small>Camera object finder</small>
-          <h1>What are you<br />looking <em>for?</em></h1>
-          <p>
-            Say “find my bottle” or choose an object. Keep the camera pointed at
-            your surroundings.
-          </p>
+        <div class="ask">
+          <span class="kicker"><i data-icon="focus"></i> Object finder</span>
+          <h1 tabindex="-1">What are you<br />looking <em>for?</em></h1>
+          <p id="example">Say “Find my bottle” or type an object below.</p>
           <form id="query">
-            <input
+            <i data-icon="search"></i
+            ><input
               type="search"
-              id="name"
-              list="supported"
-              required
               aria-label="Object to find"
-              placeholder="Type an object"
+              required
+              list="supported"
+              id="name"
+              placeholder="Enter an object"
               autocomplete="off"
-            /><datalist id="supported"></datalist><button>Find ↗</button>
+            /><datalist id="supported"></datalist
+            ><button>Find <i data-icon="arrow"></i></button>
           </form>
-          <div id="chips"></div>
-          <button class="link" id="catalogue">All supported objects ＋</button>
-          <p class="message" role="status" id="message"></p>
+          <div class="chips" id="quick"></div>
+          <button class="link" id="catalogue">
+            All supported objects <i data-icon="arrow"></i>
+          </button>
+          <div id="suggestion"></div>
+          <p id="message" role="status"></p>
         </div>
         <div class="voice">
-          <button id="mic" aria-label="Start voice input">
-            <svg aria-hidden="true" viewBox="-180 -180 360 360">
+          <button
+            id="mic"
+            aria-label="Start voice input"
+            aria-describedby="privacy"
+          >
+            <svg viewBox="-200 -200 400 400" aria-hidden="true" class="orb">
+              <circle r="190" stroke-dasharray="1 10" />
+              <circle r="170" />
               <g id="iris"></g>
-              <circle r="90" fill="currentColor" />
+              <circle r="100" class="disc" />
               <g
-                fill="none"
-                stroke="#111513"
-                stroke-linecap="round"
+                id="micpic"
+                stroke="#101412"
                 stroke-width="7"
+                stroke-linecap="round"
               >
-                <rect x="-15" y="-40" width="30" height="57" rx="15" />
-                <path d="M-31 1a31 31 0 0 0 62 0M0 32v12M-13 44h26" />
+                <rect x="-17" y="-43" width="34" height="58" rx="17" />
+                <path d="M-32 -11v9a32 32 0 0 0 64 0v-9M0 30v15M-15 45h30" />
               </g>
-            </svg></button
-          ><strong id="hint">Tap to speak</strong>
+              <rect
+                id="cancelpic"
+                x="-26"
+                y="-26"
+                width="52"
+                height="52"
+                rx="8"
+                fill="#101412"
+              /></svg
+            ><strong id="hint" role="status">Tap to speak</strong>
+          </button>
+          <span id="privacy"
+            >Speech recognition may use an online service.</span
+          >
         </div>
       </section>
       <section id="space" hidden>
-        <small>Saved on this device</small>
-        <h1>My <em>space.</em></h1>
-        <p>
-          Remember where you put something. You can update a note or scan for
-          the object again.
-        </p>
-        <button id="add">Add a note ＋</button>
+        <div class="title">
+          <div>
+            <span class="kicker">On this device</span>
+            <h1 tabindex="-1">My <em>space.</em></h1>
+          </div>
+          <button id="add"><i data-icon="plus"></i> Add note</button>
+        </div>
+        <p>Remember where you left things. Photos and notes stay here.</p>
         <div id="notes"></div>
+        <div class="title">
+          <h2>Last seen</h2>
+          <button class="link" id="clear">Clear history</button>
+        </div>
+        <p>Confirmed camera matches, not exact locations.</p>
+        <div id="history"></div>
       </section>
       <section id="settings" hidden>
-        <small>Accessibility</small>
-        <h1>Make it <em>yours.</em></h1>
-        <div class="setting">
-          <label>Voice feedback<input type="checkbox" id="voice" /></label>
-          <label
-            >Speech speed<select id="rate">
-              <option value=".8">0.8×</option>
-              <option value="1">1×</option>
-              <option value="1.25">1.25×</option>
-              <option value="1.5">1.5×</option>
-            </select></label
-          >
-          <label
-            >Spoken cues<select id="detail">
-              <option value="full">Descriptive</option>
-              <option value="short">Concise</option>
-            </select></label
-          >
-          <label>Vibration<input id="haptic" type="checkbox" /></label>
-          <label>High contrast<input id="contrast" type="checkbox" /></label>
-          <button id="sample">Try feedback</button
-          ><output id="sampleStatus"></output>
+        <span class="kicker">Preferences</span>
+        <h1 tabindex="-1">Make it <em>yours.</em></h1>
+        <div class="groups">
+          <fieldset>
+            <legend>Speech &amp; touch</legend>
+            <label>Voice guidance<input type="checkbox" id="voice" /></label>
+            <label
+              >Speech language<select id="lang">
+                <option value="en-IN">English · India</option>
+                <option value="en-US">English · US</option>
+                <option value="hi-IN">हिन्दी</option>
+              </select></label
+            >
+            <label
+              >Speech speed<select id="rate">
+                <option value="0.8">0.8×</option>
+                <option value="1">1×</option>
+                <option value="1.25">1.25×</option>
+                <option value="1.5">1.5×</option>
+              </select></label
+            >
+            <label>Brief directions<input id="brief" type="checkbox" /></label>
+            <label>Vibration<input id="haptic" type="checkbox" /></label>
+            <button id="sample" class="outline">Try feedback</button
+            ><output id="sampleStatus"></output>
+          </fieldset>
+          <fieldset>
+            <legend>Vision &amp; privacy</legend>
+            <label>High contrast<input type="checkbox" id="contrast" /></label>
+            <label>Larger text<input type="checkbox" id="large" /></label>
+            <label>Reduce motion<input type="checkbox" id="still" /></label>
+            <label>Save last seen<input type="checkbox" id="remember" /></label>
+            <label
+              >Detection<select id="mode">
+                <option value="auto">Automatic</option>
+                <option value="cpu">Web · CPU</option>
+                <option value="gpu">Web · GPU if available</option>
+              </select></label
+            >
+            <label>Show timing<input type="checkbox" id="timing" /></label>
+          </fieldset>
         </div>
         <p>
-          Object detection runs on your device. Voice input uses your browser’s
-          speech service. This prototype cannot assess obstacles, distance or a
-          safe route.
+          Camera analysis runs on your device. Speech input may send audio to
+          your device’s speech provider. Mantis finds object categories, not
+          individual belongings. It cannot measure distance, identify hazards or
+          tell you where it’s safe to walk.
         </p>
+        <div class="chips">
+          <button id="help" class="outline">How to use Mantis</button
+          ><button id="offline" class="outline" hidden>
+            Save for offline use
+          </button>
+        </div>
+        <output id="download"></output>
       </section>
       <section id="scan" hidden>
-        <div class="scan-head">
-          <button class="secondary" id="stop">← Exit</button
+        <div class="scanhead">
+          <button class="outline" id="stop">
+            <i data-icon="close"></i> Exit</button
           ><strong id="target"></strong><button id="pause">Pause</button>
         </div>
         <div id="viewport">
           <video playsinline autoplay muted></video>
           <div id="box" hidden></div>
-          <div class="cross" aria-hidden="true">＋</div>
+          <div class="aim" aria-hidden="true"></div>
+          <div id="perf" hidden></div>
         </div>
-        <div class="response">
+        <div class="feedback">
           <div>
-            <strong id="direction" role="status"></strong>
+            <strong
+              role="status"
+              aria-live="polite"
+              aria-atomic="true"
+              id="direction"
+            ></strong>
             <p id="info"></p>
           </div>
-          <button id="save" hidden>Save location</button>
+          <div class="chips">
+            <button id="repeat" class="outline" aria-label="Repeat guidance">
+              <i data-icon="sound"></i></button
+            ><button id="save" hidden>Save note</button>
+          </div>
         </div>
       </section>
     </main>
-    <dialog>
-      <button aria-label="Close" id="close">×</button>
+    <footer>
+      <span><i data-icon="lock"></i> On-device detection</span
+      ><button id="guide" class="link">
+        How it works <i data-icon="help"></i>
+      </button>
+    </footer>
+    <dialog aria-labelledby="dialogTitle">
+      <button id="close" class="outline" aria-label="Close">
+        <i data-icon="close"></i>
+      </button>
       <div id="modal"></div>
     </dialog>
   </body>

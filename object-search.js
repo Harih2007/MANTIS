@@ -1,922 +1,172 @@
-/* ============================================
-   MANTIS — ObjectSearchEngine
-   Real computer-vision search engine powered
-   by a local YOLOv8n ONNX worker.
-   Enforces temporal stability, real bounding boxes,
-   direction dead-zones with hysteresis, debounced TTS,
-   and configurable CV thresholds.
-   ============================================ */
-
-class ObjectSearchEngine {
+// Supported English and Hindi nouns share one COCO index across both runtimes.
+export const catalogue = [
+  [39, "bottle", "बोतल", "water bottle|बॉटल"],
+  [
+    67,
+    "phone",
+    "फ़ोन",
+    "mobile|mobile phone|cell phone|cellphone|iphone|smartphone|फोन|मोबाइल",
+  ],
+  [24, "backpack", "बैग", "bag|rucksack|back pack|बस्ता"],
+  [56, "chair", "कुर्सी"],
+  [41, "cup", "कप", "mug|मग"],
+  [63, "laptop", "लैपटॉप", "notebook computer"],
+  [65, "remote", "रिमोट", "remote control|tv remote"],
+  [73, "book", "किताब", "बुक"],
+  [26, "handbag", "हैंडबैग", "purse|hand bag|पर्स"],
+  [64, "mouse", "माउस", "computer mouse"],
+  [66, "keyboard", "कीबोर्ड"],
+  [74, "clock", "घड़ी"],
+  [76, "scissors", "कैंची"],
+  [77, "teddy bear", "टेडी बियर", "teddy"],
+  [78, "hair dryer", "हेयर ड्रायर", "hairdryer"],
+  [79, "toothbrush", "टूथब्रश", "tooth brush"],
+  [75, "vase", "फूलदान"],
+  [25, "umbrella", "छाता"],
+  [28, "suitcase", "सूटकेस", "luggage"],
+  [32, "sports ball", "गेंद", "ball|football|basketball"],
+  [42, "fork", "कांटा"],
+  [43, "knife", "चाकू"],
+  [44, "spoon", "चम्मच"],
+  [45, "bowl", "कटोरा"],
+  [46, "banana", "केला"],
+  [47, "apple", "सेब"],
+  [49, "orange", "संतरा"],
+  [57, "sofa", "सोफ़ा", "couch|सोफा"],
+  [59, "bed", "बिस्तर", "बेड"],
+  [62, "tv", "टीवी", "television|monitor|t v"],
+  [68, "microwave", "माइक्रोवेव"],
+  [72, "fridge", "फ्रिज", "refrigerator"],
+  [58, "plant", "पौधा", "potted plant|houseplant"],
+  [60, "dining table", "मेज", "table|टेबल"],
+  [15, "cat", "बिल्ली"],
+  [16, "dog", "कुत्ता"],
+  [1, "bicycle", "साइकिल", "bike"],
+  [13, "bench", "बेंच"],
+  [5, "bus", "बस"],
+  [2, "car", "कार", "गाड़ी"],
+  [69, "oven", "ओवन"],
+  [70, "toaster", "टोस्टर"],
+  [71, "sink", "सिंक"],
+].map(([id, name, hi, aliases = ""]) => ({
+  id,
+  name,
+  hi,
+  words: [name, hi, ...aliases.split("|").filter(Boolean)],
+}));
+export const normalize = (input) =>
+  String(input)
+    .toLowerCase()
+    .normalize("NFC")
+    .replace(/[^\p{L}\p{N}\p{M}]+/gu, " ")
+    .trim();
+const entries = catalogue
+  .flatMap((o) => o.words.map((w) => [normalize(w), o]))
+  .sort((a, b) => b[0].length - a[0].length);
+export function resolve(input) {
+  const text = " " + normalize(input) + " ";
+  return entries.find(([w]) => text.includes(" " + w + " "))?.[1];
+}
+export function overlap(a, b) {
+  const w = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x));
+  const h = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+  return (w * h) / Math.max(0.00001, a.w * a.h + b.w * b.h - w * h);
+}
+export function decode(data, category, frame) {
+  const count = 8400,
+    offset = (category + 4) * count;
+  const { left, top, width, height } = frame;
+  const clip = (n) => Math.max(0, Math.min(1, n));
+  const results = [];
+  outer: for (let i = 0; i < count; i++) {
+    const score = data[offset + i];
+    if (!(score >= 0.32)) continue;
+    for (let k = 4; k < 84; k++)
+      if (data[k * count + i] > score) continue outer;
+    const cx = data[i],
+      cy = data[i + count],
+      hw = data[i + 2 * count] / 2,
+      hh = data[i + 3 * count] / 2;
+    const x = clip((cx - hw - left) / width),
+      y = clip((cy - hh - top) / height);
+    const w = clip((cx + hw - left) / width) - x,
+      h = clip((cy + hh - top) / height) - y;
+    if (w * h >= 0.001) results.push({ x, y, w, h, score });
+  }
+  return results;
+}
+export class Tracker {
+  reset() {
+    this.box = null;
+    this.hits = 0;
+    this.misses = 0;
+    this.confirmed = false;
+    this.side = "center";
+    this.vertical = "level";
+  }
   constructor() {
-    // Worker
-    this.worker = null;
-    this.workerReady = false;
-    this.workerError = null;
-    // WASM remains the validated default until WebGPU has been benchmarked on
-    // the target Android Chrome device. Debug mode can explicitly test WebGPU.
-    this.preferredDevice = "wasm"; // 'wasm' | 'webgpu'
-    this.activeDevice = "wasm";
-
-    // Search state
-    this.isSearching = false;
-    this.videoElement = null;
-    this.currentTarget = null;
-    this.rawRequest = "";
-    this.requestId = 0;
-    this.pendingInference = false;
-    this.searchStartTime = 0;
-    this.lastFailurePromptTime = 0;
-
-    // Configurable Parameters (CV & Stability)
-    // OWL-ViT's useful scores for everyday objects on mobile are often below
-    // 0.12. A lower admission threshold is safe only alongside the spatial
-    // stability check below; it must never independently trigger FOUND.
-    // Mobile YOLO scores are lower after camera compression/low light. Keep
-    // admission permissive, then rely on 3 spatially-consistent frames.
-    this._confidenceThreshold = 0.3; // Reject weak laptop/table false positives
-    this._stableDetectionCount = 3; // Stronger confirmation for visually similar objects
-    this._lostTargetGracePeriod = 4; // Missed frames before declaring target LOST (~6-8s)
-    this._inferenceInterval = 350; // Adaptive ms between captures
-    this.minRate = 175;
-    this.maxRate = 5000;
-    this.lastInferenceTime = 0;
-
-    // Temporal detection tracking
-    this.consecutiveDetections = 0;
-    this.missedFrames = 0;
-    this.lastCandidateBox = null;
-    this.lastInferenceError = null;
-    this.inferenceFailures = 0;
-    this.errorAnnounced = false;
-    this.lostAnnounced = false;
-    this.state = "idle"; // idle | loading | searching | found | guidance | reached | lost
-
-    // Bounding box smoothing (Exponential Moving Average)
-    this.smoothedBox = null;
-    this.smoothingFactor = 0.45; // Weight of existing smoothed state (0 = snap, 1 = freeze)
-
-    // Direction state with dead-band and hysteresis
-    this.currentDirection = "center";
-    this.directionDeadZone = { left: 0.35, right: 0.65 };
-    this.hysteresisBuffer = 0.04;
-    this.lastSpokenDirection = null;
-    this.lastSpeakTime = 0;
-    this.speakCooldown = 3500; // ms between repeated TTS guidance
-
-    // Callbacks
-    this._onStateChange = null;
-    this._onModelLoading = null;
-    this._onDebug = null;
-
-    // Debug Mode
-    this.debugMode = false;
+    this.reset();
   }
-
-  // ==========================================
-  // CONFIGURABLE PARAMETERS ACCESSORS
-  // ==========================================
-
-  get confidenceThreshold() {
-    return this._confidenceThreshold;
-  }
-  set confidenceThreshold(val) {
-    const parsed = parseFloat(val);
-    if (!isNaN(parsed) && parsed >= 0 && parsed <= 1) {
-      this._confidenceThreshold = parsed;
-      console.log(
-        `[ObjectSearchEngine] CONFIDENCE_THRESHOLD updated to ${this._confidenceThreshold}`,
-      );
-    }
-  }
-
-  get stableDetectionCount() {
-    return this._stableDetectionCount;
-  }
-  set stableDetectionCount(val) {
-    const parsed = parseInt(val, 10);
-    if (!isNaN(parsed) && parsed >= 1) {
-      this._stableDetectionCount = parsed;
-      console.log(
-        `[ObjectSearchEngine] STABLE_DETECTION_COUNT updated to ${this._stableDetectionCount}`,
-      );
-    }
-  }
-
-  get lostTargetGracePeriod() {
-    return this._lostTargetGracePeriod;
-  }
-  set lostTargetGracePeriod(val) {
-    const parsed = parseInt(val, 10);
-    if (!isNaN(parsed) && parsed >= 1) {
-      this._lostTargetGracePeriod = parsed;
-      console.log(
-        `[ObjectSearchEngine] LOST_TARGET_GRACE_PERIOD updated to ${this._lostTargetGracePeriod}`,
-      );
-    }
-  }
-
-  get inferenceInterval() {
-    return this._inferenceInterval;
-  }
-  set inferenceInterval(val) {
-    const parsed = parseInt(val, 10);
-    if (!isNaN(parsed) && parsed >= 500) {
-      this._inferenceInterval = parsed;
-    }
-  }
-
-  setPreferredDevice(device) {
-    if (device === "wasm" || device === "webgpu") {
-      this.preferredDevice = device;
-      if (this.worker) {
-        this.worker.postMessage({ type: "init", device: this.preferredDevice });
+  feed(candidates) {
+    const previous = this.box;
+    const boxes = candidates
+      .filter((b) => b.score >= 0.32 && b.w * b.h >= 0.001)
+      .sort((a, b) => b.score - a.score);
+    const unique = [];
+    for (const box of boxes)
+      if (!unique.some((b) => overlap(b, box) > 0.46)) unique.push(box);
+    // Follow the same object when another of its kind is briefly more confident.
+    let best = unique[0];
+    if (previous) {
+      const matches = unique.filter((b) => overlap(b, previous) > 0.1);
+      if (matches.length)
+        best = matches.sort(
+          (a, b) =>
+            b.score + overlap(b, previous) - (a.score + overlap(a, previous)),
+        )[0];
+      else if (this.confirmed && ++this.misses < 3)
+        return { state: "uncertain" };
+      else {
+        const lost = this.confirmed;
+        this.reset();
+        if (lost) return { state: "lost" };
       }
     }
-  }
-
-  // ==========================================
-  // PUBLIC API & CALLBACK REGISTRATION
-  // ==========================================
-
-  onStateChange(callback) {
-    this._onStateChange = callback;
-  }
-
-  onModelLoading(callback) {
-    this._onModelLoading = callback;
-  }
-
-  onDebug(callback) {
-    this._onDebug = callback;
-    this.debugMode = true;
-  }
-
-  /**
-   * Extract a visual search target from natural language.
-   * @param {string} rawInput - e.g. "Can you find my black backpack?"
-   * @returns {{ raw: string, target: string }}
-   */
-  static extractTarget(rawInput) {
-    let text = (rawInput || "").toLowerCase().trim();
-
-    // Remove punctuation
-    text = text.replace(/[?.!,]+$/g, "");
-
-    // Remove common command prefixes
-    const prefixes = [
-      "can you find",
-      "could you find",
-      "please find",
-      "help me find",
-      "i need to find",
-      "i want to find",
-      "i'm looking for",
-      "im looking for",
-      "where is",
-      "where are",
-      "where's",
-      "wheres",
-      "find me",
-      "look for",
-      "search for",
-      "locate",
-      "find",
-      "detect",
-      "spot",
-      "track",
-    ];
-    for (const prefix of prefixes) {
-      if (text.startsWith(prefix)) {
-        text = text.slice(prefix.length).trim();
-        break;
-      }
-    }
-
-    // Remove leading articles / possessives
-    text = text.replace(/^(my|the|a|an|those|these|that|this|some)\s+/i, "");
-    text = text.replace(/\s+/g, " ").trim();
-
-    // Speech recognizers often prepend conversational filler ("hello", "uh",
-    // etc.). Prefer a known object noun anywhere in the utterance so the
-    // detector receives "headphones" rather than the whole sentence.
-    const knownObjects = [
-      ["water bottle", "water bottle"],
-      ["headphones", "headphones"],
-      ["headset", "headphones"],
-      ["earbuds", "earbuds"],
-      ["backpack", "backpack"],
-      ["wallet", "wallet"],
-      ["bottle", "bottle"],
-      ["phone", "phone"],
-      ["keys", "keys"],
-      ["key", "keys"],
-      ["glasses", "glasses"],
-      ["laptop", "laptop"],
-      ["remote", "remote"],
-      ["book", "book"],
-      ["chair", "chair"],
-      ["cup", "cup"],
-    ];
-    const match = knownObjects.find(([phrase]) =>
-      new RegExp(`\\b${phrase}\\b`, "i").test(text),
-    );
-    if (match) text = match[1];
-
-    if (!text || text.length < 2) {
-      text = (rawInput || "").trim();
-    }
-
+    if (!best) return { state: "searching" };
+    this.misses = 0;
+    const box = { ...best };
+    if (this.box)
+      for (const k of ["x", "y", "w", "h"])
+        box[k] = 0.35 * this.box[k] + 0.65 * best[k];
+    this.box = box;
+    if (++this.hits < 3) return { state: "checking" };
+    const first = !this.confirmed;
+    this.confirmed = true;
+    const x = box.x + box.w / 2,
+      y = box.y + box.h / 2;
+    const side =
+      x < (this.side === "left" ? 0.39 : 0.32)
+        ? "left"
+        : x > (this.side === "right" ? 0.61 : 0.68)
+          ? "right"
+          : "center";
+    this.side = side;
+    this.vertical =
+      y < (this.vertical === "up" ? 0.36 : 0.27)
+        ? "up"
+        : y > (this.vertical === "down" ? 0.64 : 0.73)
+          ? "down"
+          : "level";
     return {
-      raw: rawInput,
-      target: text,
+      state: "found",
+      box,
+      first,
+      direction:
+        side !== "center"
+          ? side
+          : this.vertical === "level"
+            ? "center"
+            : this.vertical,
     };
-  }
-
-  /**
-   * Expand target query into zero-shot prompts and common synonyms.
-   * The UI resolves aliases to one of the supported COCO labels.
-   * @param {string} target - The extracted target name
-   * @returns {string[]} Candidate labels
-   */
-  static expandTargetQueries(target) {
-    return target ? [target] : [];
-  }
-
-  async initWorker(preferredDevice = null) {
-    // A failed module/WASM load leaves a Worker object behind. Recreate it on
-    // the next attempt; otherwise retries stay permanently stuck in searching.
-    if (this.worker && this.workerError) {
-      try {
-        this.worker.terminate();
-      } catch (error) {
-        /* already stopped */
-      }
-      this.worker = null;
-      this.workerReady = false;
-    }
-    if (this.worker) return;
-    if (preferredDevice) this.preferredDevice = preferredDevice;
-
-    try {
-      this.worker = new Worker("vision-worker.js", { type: "module" });
-
-      this.worker.onmessage = (e) => this._handleWorkerMessage(e.data);
-
-      this.worker.onerror = (err) => {
-        console.error("[ObjectSearchEngine] Worker error:", err);
-        this.workerError = err.message || "Worker failed";
-        this.workerReady = false;
-        this._emitModelLoading({
-          status: "error",
-          progress: 0,
-          error: this.workerError,
-        });
-      };
-
-      this.state = "loading";
-      this._emitModelLoading({ status: "downloading", progress: 0 });
-      this.worker.postMessage({ type: "init", device: this.preferredDevice });
-    } catch (err) {
-      console.error("[ObjectSearchEngine] Failed to create worker:", err);
-      this.workerError = err.message;
-      this._emitModelLoading({
-        status: "error",
-        progress: 0,
-        error: err.message,
-      });
-    }
-  }
-
-  // ==========================================
-  // SEARCH CONTROL
-  // ==========================================
-
-  /**
-   * Start searching for a target object using the camera.
-   * ZERO fake timers: will ONLY transition to found upon genuine CV model detection.
-   * @param {HTMLVideoElement} videoElement - Camera video element
-   * @param {string} targetText - The object to find
-   */
-  async startSearch(videoElement, targetText) {
-    this.videoElement = videoElement;
-    this.currentTarget = targetText;
-    this.isSearching = true;
-    this.state = "searching";
-    this.consecutiveDetections = 0;
-    this.missedFrames = 0;
-    this.lastCandidateBox = null;
-    this.lastInferenceError = null;
-    this.inferenceFailures = 0;
-    this.errorAnnounced = false;
-    this.lostAnnounced = false;
-    this.smoothedBox = null;
-    this.currentDirection = "center";
-    this.lastSpokenDirection = null;
-    this.pendingInference = false;
-    this.searchStartTime = Date.now();
-    this.lastFailurePromptTime = 0;
-
-    // Initial voice prompt
-    this._speak(`Finding your ${this.currentTarget}.`);
-
-    // Emit initial searching state
-    this._emitStateChange({
-      state: "searching",
-      target: this.currentTarget,
-      consecutiveDetections: 0,
-      confidence: 0,
-    });
-
-    // Initialize worker if needed
-    if (!this.worker || this.workerError) {
-      await this.initWorker();
-    } else if (this.workerReady) {
-      this._startCapture();
-    }
-  }
-
-  /**
-   * Stop the current search.
-   */
-  stopSearch() {
-    this.requestId++;
-    this.isSearching = false;
-    this.state = "idle";
-    this._stopCapture();
-    this.smoothedBox = null;
-    this.consecutiveDetections = 0;
-    this.missedFrames = 0;
-    this.lastCandidateBox = null;
-    this.pendingInference = false;
-  }
-
-  /**
-   * Clean up all resources.
-   */
-  dispose() {
-    this.stopSearch();
-    if (this.worker) {
-      this.worker.postMessage({ type: "dispose" });
-      this.worker.terminate();
-      this.worker = null;
-      this.workerReady = false;
-    }
-  }
-
-  isModelReady() {
-    return this.workerReady && !this.workerError;
-  }
-
-  hasError() {
-    return !!this.workerError;
-  }
-
-  // ==========================================
-  // WORKER MESSAGE HANDLING
-  // ==========================================
-
-  _handleWorkerMessage(msg) {
-    switch (msg.type) {
-      case "init-progress":
-        this._emitModelLoading({
-          status: msg.status,
-          progress: msg.progress || 0,
-          file: msg.file || "",
-          device: msg.device || this.preferredDevice,
-        });
-        break;
-
-      case "init-complete":
-        this.workerReady = true;
-        this.workerError = null;
-        this.activeDevice = msg.device || "wasm";
-        this._emitModelLoading({
-          status: "ready",
-          progress: 100,
-          device: this.activeDevice,
-        });
-        if (this.isSearching) {
-          this._startCapture();
-        }
-        break;
-
-      case "init-error":
-        this.workerError = msg.error;
-        this.workerReady = false;
-        this._emitModelLoading({
-          status: "error",
-          progress: 0,
-          error: msg.error,
-        });
-        break;
-
-      case "result":
-        this._handleDetectionResult(msg);
-        break;
-    }
-  }
-
-  // ==========================================
-  // FRAME CAPTURE
-  // ==========================================
-
-  _startCapture() {
-    this._stopCapture();
-    if (!this.isSearching) return;
-
-    // Capture first frame
-    this._captureAndDetect();
-
-    // Loop with adaptive interval
-    this.captureInterval = setInterval(() => {
-      if (this.isSearching && !this.pendingInference) {
-        this._captureAndDetect();
-      }
-    }, this._inferenceInterval);
-  }
-
-  _stopCapture() {
-    if (this.captureInterval) {
-      clearInterval(this.captureInterval);
-      this.captureInterval = null;
-    }
-  }
-
-  _captureAndDetect() {
-    if (!this.videoElement || !this.workerReady || this.pendingInference)
-      return;
-
-    const video = this.videoElement;
-    if (video.readyState < 2 || video.videoWidth === 0) return;
-
-    try {
-      // Capture at efficient 640px width for fast mobile inference
-      const canvas = (this.frameCanvas ??= document.createElement("canvas"));
-      if (canvas.width !== 640 || canvas.height !== 640)
-        canvas.width = canvas.height = 640;
-      const ctx = canvas.getContext("2d", { willReadFrequently: true });
-      ctx.drawImage(video, 0, 0, 640, 640);
-      const imageData = ctx.getImageData(0, 0, 640, 640);
-
-      this.requestId++;
-      this.pendingInference = true;
-
-      this.worker.postMessage(
-        {
-          type: "detect",
-          imageData: imageData,
-          targets: ObjectSearchEngine.expandTargetQueries(this.currentTarget),
-          id: this.requestId,
-        },
-        [imageData.data.buffer],
-      );
-    } catch (err) {
-      console.error("[ObjectSearchEngine] Frame capture error:", err);
-      this.pendingInference = false;
-    }
-  }
-
-  // ==========================================
-  // DETECTION RESULT PROCESSING
-  // Genuine CV-driven logic only!
-  // ==========================================
-
-  _handleDetectionResult(msg) {
-    if (msg.id !== this.requestId) return;
-    this.pendingInference = false;
-    if (!this.isSearching) return;
-
-    const { detections, inferenceTime, device, id, error } = msg;
-    if (device) this.activeDevice = device;
-
-    // A worker failure must never masquerade as a negative model result.
-    // Keeping the user in SEARCHING is correct, but exposing it to the
-    // developer HUD makes a browser/runtime fault diagnosable on-device.
-    if (error) {
-      this.lastInferenceError = error;
-      this.inferenceFailures++;
-      if (this._onDebug) {
-        this._onDebug({
-          target: this.currentTarget,
-          detections: [],
-          bestDetection: null,
-          confidenceThreshold: this._confidenceThreshold,
-          stableDetectionCount: this._stableDetectionCount,
-          consecutiveDetections: this.consecutiveDetections,
-          missedFrames: this.missedFrames,
-          state: this.state,
-          direction: this.currentDirection,
-          smoothedBox: this.smoothedBox,
-          inferenceTime: inferenceTime || 0,
-          inferenceFPS: "0",
-          device: this.activeDevice,
-          error,
-          inferenceFailures: this.inferenceFailures,
-        });
-      }
-      this._emitStateChange({
-        state: "vision-error",
-        target: this.currentTarget,
-        error,
-        inferenceFailures: this.inferenceFailures,
-      });
-      if (!this.errorAnnounced) {
-        this._speak(
-          "Vision needs a moment. Keep the phone steady and try again.",
-        );
-        this.errorAnnounced = true;
-      }
-      return;
-    }
-
-    this.lastInferenceError = null;
-    this.inferenceFailures = 0;
-
-    // Adapt inference rate to device capability
-    if (inferenceTime > 0) {
-      this.lastInferenceTime = inferenceTime;
-      const adaptedRate = Math.max(
-        this.minRate,
-        Math.min(this.maxRate, Math.round(inferenceTime * 1.35)),
-      );
-      if (Math.abs(adaptedRate - this._inferenceInterval) > 100) {
-        this._inferenceInterval = adaptedRate;
-        if (this.isSearching && this.captureInterval) {
-          this._startCapture();
-        }
-      }
-    }
-
-    // Filter detections by the active confidence threshold
-    const validDetections = (detections || []).filter(
-      (d) => d.confidence >= this._confidenceThreshold,
-    );
-    validDetections.sort((a, b) => b.confidence - a.confidence);
-
-    const best = validDetections.length > 0 ? validDetections[0] : null;
-
-    // Send rich metrics to debug subscriber
-    if (this._onDebug) {
-      this._onDebug({
-        target: this.currentTarget,
-        detections: detections || [],
-        bestDetection: best || (detections && detections[0]) || null,
-        confidenceThreshold: this._confidenceThreshold,
-        stableDetectionCount: this._stableDetectionCount,
-        consecutiveDetections: this.consecutiveDetections,
-        missedFrames: this.missedFrames,
-        state: this.state,
-        direction: this.currentDirection,
-        smoothedBox: this.smoothedBox,
-        inferenceTime: inferenceTime || 0,
-        inferenceFPS:
-          inferenceTime > 0 ? (1000 / inferenceTime).toFixed(1) : "0",
-        device: this.activeDevice,
-      });
-    }
-
-    // ----------------------------------------------------
-    // BRANCH A: Valid detection above threshold
-    // ----------------------------------------------------
-    if (best) {
-      // A score alone is not stability. Require the candidate to remain in
-      // roughly the same place so unrelated noisy boxes cannot accumulate.
-      const candidateBox = this._normaliseBox(best);
-      const sameCandidate =
-        !this.lastCandidateBox ||
-        this._intersectionOverUnion(candidateBox, this.lastCandidateBox) >= 0.1;
-      this.missedFrames = 0;
-      this.lostAnnounced = false;
-      this.consecutiveDetections = sameCandidate
-        ? this.consecutiveDetections + 1
-        : 1;
-      this.lastCandidateBox = candidateBox;
-
-      // Smooth bounding box
-      this._smoothBox(best);
-
-      // Compute direction with dead-zone and hysteresis
-      const direction = this._computeDirection(this.smoothedBox);
-
-      // Check if detection has reached stability requirement
-      if (this.consecutiveDetections >= this._stableDetectionCount) {
-        // TRANSITION: Candidate -> FOUND
-        if (this.state === "searching" || this.state === "lost") {
-          this.state = "found";
-          this._vibrate([80, 50, 100]);
-          this._emitStateChange({
-            state: "found",
-            direction,
-            target: this.currentTarget,
-            box: this.smoothedBox,
-            confidence: best.confidence,
-            consecutiveDetections: this.consecutiveDetections,
-          });
-          this._speak(
-            `I found your ${this.currentTarget}. It's ${this._directionText(direction)}.`,
-          );
-        } else {
-          // ACTIVE GUIDANCE
-          this.state = "guidance";
-
-          // Check if object fills frame (Reached)
-          const boxArea = this.smoothedBox.width * this.smoothedBox.height;
-          // A huge box is often a false positive on a laptop/table. Require
-          // sustained high confidence before treating it as reached.
-          if (
-            boxArea > 0.35 &&
-            best.confidence >= 0.45 &&
-            this.consecutiveDetections >= 8
-          ) {
-            this.state = "reached";
-            this._vibrate([100, 50, 100, 50, 200]);
-            this._emitStateChange({
-              state: "reached",
-              target: this.currentTarget,
-              box: this.smoothedBox,
-            });
-            this._speak(`The ${this.currentTarget} fills the camera view.`);
-            this.stopSearch();
-            return;
-          }
-
-          this._emitStateChange({
-            state: "guidance",
-            direction,
-            target: this.currentTarget,
-            box: this.smoothedBox,
-            confidence: best.confidence,
-            consecutiveDetections: this.consecutiveDetections,
-          });
-
-          // Debounced voice announcement on meaningful direction change
-          if (direction !== this.lastSpokenDirection) {
-            const now = Date.now();
-            if (now - this.lastSpeakTime > this.speakCooldown) {
-              this._speak(this._guidanceText(direction));
-              this.lastSpokenDirection = direction;
-              this.lastSpeakTime = now;
-              this._vibrate([40]);
-            }
-          }
-        }
-      } else {
-        // CANDIDATE PHASE (e.g. frame 1 or 2 of 3)
-        // Remains strictly in searching, but hints live box to UI if enabled
-        this._emitStateChange({
-          state: "searching",
-          target: this.currentTarget,
-          candidateCount: this.consecutiveDetections,
-          stableTarget: this._stableDetectionCount,
-          box: this.smoothedBox,
-          confidence: best.confidence,
-          isCandidate: true,
-        });
-      }
-
-      // ----------------------------------------------------
-      // BRANCH B: No detection above threshold
-      // ----------------------------------------------------
-    } else {
-      this.missedFrames++;
-      // Decay candidate count smoothly
-      this.consecutiveDetections = Math.max(0, this.consecutiveDetections - 1);
-      this.lastCandidateBox = null;
-
-      // If object was previously found or in guidance:
-      if (this.state === "found" || this.state === "guidance") {
-        // Check grace period
-        if (this.missedFrames > this._lostTargetGracePeriod) {
-          this.state = "lost";
-          this.smoothedBox = null;
-
-          this._emitStateChange({
-            state: "lost",
-            target: this.currentTarget,
-          });
-
-          if (!this.lostAnnounced) {
-            this._speak(
-              `I lost the ${this.currentTarget}. Pan the camera slowly.`,
-            );
-            this._vibrate([50, 80, 50]);
-            this.lostAnnounced = true;
-          }
-
-          // Return to searching after calm pause
-          setTimeout(() => {
-            if (this.state === "lost" && this.isSearching) {
-              this.state = "searching";
-              this.consecutiveDetections = 0;
-              this.smoothedBox = null;
-              this._emitStateChange({
-                state: "searching",
-                target: this.currentTarget,
-              });
-            }
-          }, 2000);
-        }
-      } else if (this.state === "searching") {
-        // Check sustained search failure prompt (>16s without candidate)
-        const elapsed = Date.now() - this.searchStartTime;
-        const sinceLastPrompt = Date.now() - this.lastFailurePromptTime;
-
-        if (elapsed > 16000 && sinceLastPrompt > 20000) {
-          this._speak("I'm having trouble finding it. Move the phone slowly.");
-          this.lastFailurePromptTime = Date.now();
-        }
-
-        this._emitStateChange({
-          state: "searching",
-          target: this.currentTarget,
-          candidateCount: 0,
-          box: null,
-        });
-      }
-    }
-  }
-
-  // ==========================================
-  // BOUNDING BOX SMOOTHING (EMA)
-  // ==========================================
-
-  _normaliseBox(detection) {
-    const x = detection.x ?? detection.xmin ?? 0;
-    const y = detection.y ?? detection.ymin ?? 0;
-    const width = detection.width ?? (detection.xmax ?? 0) - x;
-    const height = detection.height ?? (detection.ymax ?? 0) - y;
-    return {
-      x: Math.max(0, Math.min(1, x)),
-      y: Math.max(0, Math.min(1, y)),
-      width: Math.max(0.01, Math.min(1, width)),
-      height: Math.max(0.01, Math.min(1, height)),
-    };
-  }
-
-  _intersectionOverUnion(a, b) {
-    const left = Math.max(a.x, b.x);
-    const top = Math.max(a.y, b.y);
-    const right = Math.min(a.x + a.width, b.x + b.width);
-    const bottom = Math.min(a.y + a.height, b.y + b.height);
-    const intersection = Math.max(0, right - left) * Math.max(0, bottom - top);
-    const union = a.width * a.height + b.width * b.height - intersection;
-    return union > 0 ? intersection / union : 0;
-  }
-
-  _smoothBox(detection) {
-    const normalised = this._normaliseBox(detection);
-    const newBox = {
-      ...normalised,
-      confidence: detection.confidence || 0,
-    };
-
-    if (!this.smoothedBox) {
-      this.smoothedBox = { ...newBox };
-    } else {
-      const a = this.smoothingFactor;
-      this.smoothedBox.x = Math.max(
-        0,
-        Math.min(1, this.smoothedBox.x * a + newBox.x * (1 - a)),
-      );
-      this.smoothedBox.y = Math.max(
-        0,
-        Math.min(1, this.smoothedBox.y * a + newBox.y * (1 - a)),
-      );
-      this.smoothedBox.width = Math.max(
-        0.01,
-        Math.min(1, this.smoothedBox.width * a + newBox.width * (1 - a)),
-      );
-      this.smoothedBox.height = Math.max(
-        0.01,
-        Math.min(1, this.smoothedBox.height * a + newBox.height * (1 - a)),
-      );
-      this.smoothedBox.confidence = newBox.confidence;
-    }
-  }
-
-  // ==========================================
-  // DIRECTION WITH DEAD-ZONE & HYSTERESIS
-  // ==========================================
-
-  _computeDirection(box) {
-    if (!box) return this.currentDirection || "center";
-
-    const centerX = box.x + box.width / 2;
-    const dz = this.directionDeadZone;
-    const h = this.hysteresisBuffer;
-
-    let newDirection = this.currentDirection || "center";
-
-    if (this.currentDirection === "center") {
-      if (centerX < dz.left - h) {
-        newDirection = "left";
-      } else if (centerX > dz.right + h) {
-        newDirection = "right";
-      } else {
-        newDirection = "center";
-      }
-    } else if (this.currentDirection === "left") {
-      if (centerX > dz.left + h) {
-        newDirection = centerX > dz.right + h ? "right" : "center";
-      } else {
-        newDirection = "left";
-      }
-    } else if (this.currentDirection === "right") {
-      if (centerX < dz.right - h) {
-        newDirection = centerX < dz.left - h ? "left" : "center";
-      } else {
-        newDirection = "right";
-      }
-    } else {
-      if (centerX < dz.left) newDirection = "left";
-      else if (centerX > dz.right) newDirection = "right";
-      else newDirection = "center";
-    }
-
-    this.currentDirection = newDirection;
-    return newDirection;
-  }
-
-  _directionText(direction) {
-    switch (direction) {
-      case "left":
-        return "to your left";
-      case "right":
-        return "to your right";
-      case "center":
-        return "ahead";
-      default:
-        return "ahead";
-    }
-  }
-
-  _guidanceText(direction) {
-    if (window.MantisConcise) return direction;
-    const target = this.currentTarget || "object";
-    switch (direction) {
-      case "left":
-        return `Your ${target} is to your left. Pan the camera left.`;
-      case "right":
-        return `Your ${target} is to your right. Pan the camera right.`;
-      case "center":
-        return `Your ${target} is centred in the camera.`;
-      default:
-        return `Your ${target} is ahead.`;
-    }
-  }
-
-  // ==========================================
-  // SPEECH & HAPTICS
-  // ==========================================
-
-  _speak(text) {
-    if (window.MantisVoiceEnabled === false) return;
-    if (window.MantisTTS && text) {
-      window.MantisTTS.speak(text);
-      return;
-    }
-    if (!("speechSynthesis" in window)) return;
-    try {
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.rate = 1.05;
-      utterance.pitch = 1.0;
-      utterance.volume = 1.0;
-      utterance.lang = "en-US";
-      window.speechSynthesis.speak(utterance);
-    } catch (err) {
-      console.warn("[ObjectSearchEngine] Speech failed:", err);
-    }
-  }
-
-  _vibrate(pattern) {
-    if (window.MantisHaptics === false) return;
-    if (typeof navigator !== "undefined" && navigator.vibrate) {
-      try {
-        navigator.vibrate(pattern);
-      } catch (err) {
-        // Ignore on platforms without haptic vibration support
-      }
-    }
-  }
-
-  // ==========================================
-  // EVENT EMITTERS
-  // ==========================================
-
-  _emitStateChange(data) {
-    if (this._onStateChange) {
-      this._onStateChange(data);
-    }
-  }
-
-  _emitModelLoading(data) {
-    if (this._onModelLoading) {
-      this._onModelLoading(data);
-    }
   }
 }
-
-// Export for browser global
-window.ObjectSearchEngine = ObjectSearchEngine;
