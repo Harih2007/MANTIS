@@ -44,6 +44,9 @@ for (const variant of ["wasm", "webgpu"]) {
   }
 }
 mkdirSync(dest, { recursive: true });
+// The Android installer is a separate web download, never an offline asset.
+const installer = "Mantis-1.1.apk";
+copyFileSync(new URL(installer, root), new URL(installer, dest));
 const hash = createHash("sha256");
 for (const [name, src] of Object.entries(assets)) {
   const source = new URL(src, root);
@@ -74,8 +77,9 @@ if (!process.argv.includes("--build")) {
     ".wasm": "application/wasm",
     ".webmanifest": "application/manifest+json",
     ".txt": "text/plain",
+    ".apk": "application/vnd.android.package-archive",
   };
-  const files = new Set([...Object.keys(assets), "sw.js"]);
+  const files = new Set([...Object.keys(assets), "sw.js", installer]);
   const port = Number(process.env.PORT || 4173);
   createServer((req, res) => {
     const name = req.url.split("?")[0].slice(1) || "index.html";

@@ -55,6 +55,7 @@ const prefs = {
 const hi = () => prefs.lang === "hi-IN";
 const native = !!window.MantisNative,
   dialog = $("dialog");
+if (!native) document.getElementById("apk").hidden = false;
 if (native && prefs.mode === "gpu") prefs.mode = "auto";
 if (native) $("#mode option[value=gpu]").remove();
 const fields = [

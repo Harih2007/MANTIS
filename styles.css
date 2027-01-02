@@ -419,6 +419,35 @@ footer:before {
   top: 0;
   bottom: auto;
 }
+footer:has(#apk:not([hidden])) {
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding-block: 10px;
+}
+#apk:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding-inline: 18px;
+  border-radius: 99px;
+  border: 1px solid currentColor;
+  color: var(--accent);
+  font-weight: 700;
+  text-decoration: none;
+}
+#apk:hover {
+  background: var(--accent);
+  color: #101412;
+}
+@media (max-width: 660px) {
+  #apk {
+    order: -1;
+    width: 100%;
+    margin-block: 6px;
+  }
+}
 footer .link {
   font-size: inherit;
   color: var(--soft);

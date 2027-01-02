@@ -33,5 +33,6 @@ Thumbs.db
 *.p12
 *.keystore
 *.apk
+!/Mantis-1.1.apk
 *.aab
 *.password

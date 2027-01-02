@@ -54,7 +54,8 @@ android {
     }
     kotlinOptions { jvmTarget = '17' }
     sourceSets.main.assets.srcDir(bundledWeb)
-    androidResources { noCompress += ['onnx', 'wasm'] }
+    packaging { jniLibs { useLegacyPackaging = true } }
+    androidResources { noCompress += ['onnx'] }
 }
 tasks.named('preBuild').configure { dependsOn bundleSite }
 dependencies {
